@@ -264,6 +264,7 @@ class Pulls:
         self.lock = threading.Lock()
         self.jobs = {}
         self.on_done = None                   # callback(job) when a download completes
+        self.log = None                       # log(text): downloads started / finished / failed (server log)
 
     def _save(self):
         """Unfinished downloads, so a server restart resumes them (hf download continues partial files)."""
@@ -312,6 +313,7 @@ class Pulls:
             if not tok:
                 raise HubError(f"{repo} is gated: accept its license on huggingface.co and log in "
                                "(`hf auth login`), then try again")
+            _check_access(repo, tok)
         engine = info["plan"]["engine"]
         sel = default_files(info["files"], engine, gguf) if gguf or not files else [f for f in files if isinstance(f, str)]
         sizes = {f["name"]: f["size"] for f in info["files"]}
@@ -340,6 +342,8 @@ class Pulls:
         with self.lock:
             self.jobs[repo] = j
             self._save()
+        if self.log:
+            self.log(f"download started: {repo} ({', '.join(sel)}; {total / 1e9:.1f} GB)")
         threading.Thread(target=self._wait, args=(j,), daemon=True, name=f"pull {repo}").start()
         return self._view(j)
 
@@ -362,9 +366,14 @@ class Pulls:
                         pass
             else:
                 j["state"] = "failed"
-                lines = [ln for ln in (err or "").strip().splitlines() if ln.strip()]
-                j["error"] = lines[-1][:300] if lines else f"download exited with {rc}"
+                j["error"] = download_error(err, j["id"], rc)
             self._save()
+        if self.log:
+            if j["state"] == "done":
+                self.log(f"download done: {j['id']} -> {j['model']}")
+            else:
+                tail = "\n".join(_ANSI.sub("", err or "").strip().splitlines()[-12:])
+                self.log(f"download failed: {j['id']}: {j['error']}\n{tail}")
 
     def cancel(self, repo):
         with self.lock:
@@ -381,6 +390,47 @@ class Pulls:
                 self.jobs.pop(repo)
             self._save()
         return {"id": repo, "state": "cancelled"}
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def download_error(stderr, repo, rc):
+    """The reason an `hf download` failed, in one readable line. The CLI ends its output with a
+    "set HF_DEBUG=1" hint, so the last line alone said nothing; known errors get a clear message."""
+    text = _ANSI.sub("", stderr or "")
+    low = text.lower()
+    if "gatedrepoerror" in low or "restricted and you are not in the authorized list" in low or "awaiting a review" in low:
+        return (f"no access to {repo}: it is gated. Open https://huggingface.co/{repo}, accept its terms "
+                "(or wait for the owner to approve you), then download again")
+    if "401" in low and ("unauthorized" in low or "invalid" in low and "token" in low):
+        return "Hugging Face rejected the login token: run `hf auth login` again, then retry"
+    if "repositorynotfounderror" in low or "404" in low and "not found" in low:
+        return f"{repo} (or one of its files) was not found on Hugging Face"
+    if "no space left" in low:
+        return "the disk is full: free some space, then retry"
+    if any(k in low for k in ("connectionerror", "max retries exceeded", "name resolution", "timed out", "temporary failure")):
+        return "network error while downloading: check the connection, then retry (it resumes where it stopped)"
+    lines = [ln.strip() for ln in text.strip().splitlines()
+             if ln.strip() and not ln.strip().lower().startswith(("hint:", "traceback", "file ", "^"))]
+    errs = [ln for ln in lines if "error" in ln.lower()]
+    return (errs or lines or [f"download exited with code {rc}"])[-1][:300]
+
+
+def _check_access(repo, tok):
+    """A gated repo the logged-in account has not been granted: say so before downloading."""
+    try:
+        from huggingface_hub import HfApi
+        from huggingface_hub.errors import GatedRepoError
+    except ImportError:
+        return
+    try:
+        HfApi().auth_check(repo, token=tok)
+    except GatedRepoError:
+        raise HubError(f"no access to {repo}: it is gated. Open https://huggingface.co/{repo}, accept its "
+                       "terms (or wait for the owner to approve you), then download again") from None
+    except Exception:  # noqa: BLE001 - offline or an API hiccup: let the download itself try
+        pass
 
 
 def _hf_token():

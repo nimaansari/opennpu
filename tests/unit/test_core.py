@@ -127,3 +127,18 @@ def test_web_ui_assets_present():
     used = set(re.findall(r"\bi-([a-z0-9-]+)", html + "".join((web / f).read_text() for f in ("app.js", "gen.js", "hub.js"))))
     defined = set(re.findall(r"\.i-([a-z0-9-]+)\s*\{", css))
     assert used <= defined, sorted(used - defined)
+
+
+# ---- hub: a failed download says why (the CLI's last line is only a "set HF_DEBUG=1" hint)
+def test_download_error_messages():
+    from opennpu import hub
+    hint = "\x1b[90mHint: set HF_DEBUG=1 as environment variable for full traceback.\x1b[0m"
+    gated = ("huggingface_hub.errors.GatedRepoError: 403 Client Error.\n"
+             "Access to model a/b is restricted and you are not in the authorized list.\n" + hint)
+    msg = hub.download_error(gated, "a/b", 1)
+    assert "gated" in msg and "https://huggingface.co/a/b" in msg and "HF_DEBUG" not in msg
+    assert "network" in hub.download_error("ConnectionError: Max retries exceeded\n" + hint, "a/b", 1)
+    assert "disk is full" in hub.download_error("OSError: [Errno 28] No space left on device\n" + hint, "a/b", 1)
+    assert hub.download_error("ValueError: odd\n" + hint, "a/b", 1) == "ValueError: odd"
+    assert hub.download_error("", "a/b", 3) == "download exited with code 3"
+    assert "\x1b" not in hub.download_error("\x1b[31mRuntimeError: x\x1b[0m", "a/b", 1)

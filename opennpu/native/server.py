@@ -1764,6 +1764,7 @@ def main():
     log(f"OpenNPU server on http://{a.host}:{a.port}  (models: {', '.join(catalog()) or 'none'})")
     from opennpu import hub
     hub.PULLS.on_done = lambda job: _CAT.__setitem__(1, None)     # list it in /v1/models at once
+    hub.PULLS.log = log
     threading.Thread(target=hub.PULLS.resume, daemon=True, name="resume-downloads").start()
 
     def bye(*_):
