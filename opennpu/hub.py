@@ -50,11 +50,11 @@ def _api():
     return HfApi()
 
 
-def _mem_gb():
+def _mem_gb(key="MemTotal"):
     try:
         with open("/proc/meminfo") as f:
             kv = {ln.split(":")[0]: int(ln.split()[1]) for ln in f}
-        return kv["MemTotal"] / 2**20
+        return kv[key] / 2**20
     except (OSError, KeyError, ValueError):
         return 0.0
 
@@ -102,8 +102,16 @@ def plan(model_type=None, pipeline=None, params=None, gguf=False, cfg=None, libr
         out["ram_gb"] = round(gb * 0.7 + 2, 1) if gb else None
     if out["ram_gb"] and ram:
         out["fits"] = out["ram_gb"] < ram - 4
+        free = _mem_gb("MemAvailable")
+        out["free_gb"] = round(free, 1) if free else None
+        # fits the machine, but not what other apps leave free right now (the NPU keeps a model's
+        # weights in RAM: it has no memory of its own)
+        out["fits_now"] = out["fits"] and (not free or out["ram_gb"] < free - 2)
         if not out["fits"]:
             out["note"] = f"needs ~{out['ram_gb']:.0f} GB RAM, this machine has {ram:.0f} GB"
+        elif not out["fits_now"]:
+            out["note"] = (f"needs ~{out['ram_gb']:.0f} GB RAM, {free:.0f} GB is free now: "
+                           "close other apps before loading it")
     return out
 
 

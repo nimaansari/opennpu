@@ -163,7 +163,7 @@ function factsHtml(c) {
 }
 function rowHtml(c) {
   const [org, ...rest] = c.id.split("/");
-  const warn = c.plan && c.plan.fits === false && c.plan.note
+  const warn = c.plan && (c.plan.fits === false || c.plan.fits_now === false) && c.plan.note
     ? `<p class="hub-warn"><span class="ico i-warning-circle" aria-hidden="true"></span>${esc(c.plan.note)}</p>` : "";
   return `<article class="hub-row" id="${rowId(c.id)}" data-id="${esc(c.id)}">
     <div class="hub-main">
@@ -258,7 +258,8 @@ function detailHtml(c) {
     ["Download", `<span class="num">${fmtBytes(bytes)}</span> <span class="muted">(${(d.download.files || []).length} files)</span>`],
     ["Free disk", `<span class="num${short ? " bad-text" : ""}">${fmtBytes(free)}</span>${short ? ' <span class="bad-text">not enough space</span>' : ""}`],
     ["Parameters", esc(fmtParams(d.params || c.params) || "unknown")],
-    ["RAM needed", p.ram_gb ? `about ${p.ram_gb} GB${p.fits === false ? ' <span class="warn-text">more than this machine has</span>' : ""}` : "unknown"],
+    ["RAM needed", p.ram_gb ? `about ${p.ram_gb} GB${p.fits === false ? ' <span class="warn-text">more than this machine has</span>'
+      : p.fits_now === false ? ` <span class="warn-text">only ${p.free_gb} GB free now: close other apps before loading it</span>` : ""}` : "unknown"],
     ["License", esc(d.license || "not stated")],
   ];
   const picker = (d.gguf || []).length ? `<label class="gen-label" for="${rowId(c.id)}-gguf">GGUF variant</label>

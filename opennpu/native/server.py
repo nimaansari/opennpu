@@ -901,18 +901,9 @@ def estimate_bytes(kind, info):
     if kind == "npu4":
         from opennpu.loaders import param_count
         return (param_count(info[0]) or 4e9) * 0.6 + 2 * 2**30
-    if kind == "llama":                   # NPU-packed weights ~ the GGUF's size; the mmap is page cache
+    if kind == "llama":                   # NPU-packed weights + KV cache (+ draft); see llamacpp.ram_estimate
         from opennpu.native import llamacpp as lc
-        tokens = lc.CTX * lc.SLOTS
-        est = Path(info[0]).stat().st_size * 1.1 + 1.5 * 2**30
-        try:                              # + KV cache of every slot (Llama-3.1-8B: 4 GiB at 4 x 8k)
-            est += lc.kv_cache_bytes(info[0], tokens, lc.SLOTS)
-            d = lc.draft_for(info[0])     # + the speculative draft model and its cache
-            if d:
-                est += Path(d).stat().st_size * 1.1 + lc.kv_cache_bytes(d, tokens, lc.SLOTS)
-        except Exception as e:            # noqa: BLE001 - an odd header: weights-only estimate
-            log(f"memory estimate for {info[0]}: {e!r}")
-        return est
+        return lc.ram_estimate(info[0])
     if kind in ("universal", "embed"):
         from opennpu.loaders import param_count
         n = param_count(info[0]) or 1e9
@@ -982,14 +973,21 @@ class Manager:
         while self.pool and (len(self.pool) >= MAX_MODELS or mem_available() - need < RAM_RESERVE):
             self.evict(next(iter(self.pool)))
 
-    def use(self, key, factory, est_bytes=0, kind="other"):
-        """The resident engine for key, loading it (and evicting LRU models) if needed."""
+    def use(self, key, factory, est_bytes=0, kind="other", lean=None):
+        """The resident engine for key, loading it (and evicting LRU models) if needed. lean =
+        (est_bytes, factory, note): a smaller setup to load instead when the full one doesn't fit."""
         if key in self.pool:
             self.pool.move_to_end(key)
             self.pool[key]["last"] = time.time()
             return key, self.pool[key]["engine"]
         self._make_room(est_bytes, kind)
+        if lean and mem_available() - est_bytes < RAM_RESERVE / 2 <= mem_available() - lean[0]:
+            log(f"{key}: {est_bytes / 2**30:.1f} GiB doesn't fit in {mem_available() / 2**30:.1f} GiB free; "
+                f"loading it lean ({lean[2]}, {lean[0] / 2**30:.1f} GiB)")
+            est_bytes, factory = lean[0], lean[1]
         if mem_available() - est_bytes < RAM_RESERVE / 2:
+            if lean:
+                est_bytes = min(est_bytes, lean[0])
             raise MemoryError(f"{key} needs about {est_bytes / 2**30:.1f} GiB of RAM; only "
                               f"{mem_available() / 2**30:.1f} GiB is free. The NPU has no memory of its own: "
                               "a model's weights stay in RAM and the NPU reads them from there. Close other "
@@ -1012,7 +1010,11 @@ class Manager:
             return self.use(key, None)
         if kind == "llama":
             from opennpu.native.llamacpp import LlamaEngine
-            return self.use(key, lambda: LlamaEngine(info[0], info[1], log=log), estimate_bytes(kind, info), kind)
+            from opennpu.native import llamacpp as lc
+            lean = (lc.ram_estimate(info[0], **{k: v for k, v in lc.LEAN.items()}),
+                    lambda: LlamaEngine(info[0], info[1], log=log, **lc.LEAN),
+                    f"{lc.LEAN['ctx']}-token context, one conversation at a time, no draft model")
+            return self.use(key, lambda: LlamaEngine(info[0], info[1], log=log), estimate_bytes(kind, info), kind, lean)
         if kind == "npu4":
             from opennpu.native.npu4.engine import Npu4Engine
             return self.use(key, lambda: Npu4Engine(info[0], log=log), estimate_bytes(kind, info), kind)

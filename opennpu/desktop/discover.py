@@ -240,7 +240,7 @@ class DiscoverPage(Gtk.Box):
         if c.get("updated"):
             facts.append(c["updated"])
         lines = ["  ·  ".join(facts), p.get("label") or p.get("engine") or "Unknown engine"]
-        if p.get("fits") is False and p.get("note"):
+        if (p.get("fits") is False or p.get("fits_now") is False) and p.get("note"):
             lines.append(f"Warning: {p['note']}")
         return esc("\n".join(lines))
 
@@ -398,7 +398,9 @@ class DiscoverPage(Gtk.Box):
         rows = [d["size_row"],
                 Adw.ActionRow(title="Free disk", subtitle=esc(fmt_bytes(info.get("free_disk")))),
                 Adw.ActionRow(title="Parameters", subtitle=esc(fmt_params(info.get("params") or c.get("params")) or "unknown")),
-                Adw.ActionRow(title="RAM needed", subtitle=esc(f"about {p['ram_gb']} GB" if p.get("ram_gb") else "unknown")),
+                Adw.ActionRow(title="RAM needed", subtitle=esc((f"about {p['ram_gb']} GB" + (f"; only {p['free_gb']} GB free now: close other apps first"
+                                                                if p.get("fits_now") is False and p.get("fits") else ""))
+                                                               if p.get("ram_gb") else "unknown")),
                 Adw.ActionRow(title="License", subtitle=esc(info.get("license") or "not stated"))]
         if p.get("note"):
             rows.insert(1, Adw.ActionRow(title="Note", subtitle=esc(p["note"]), subtitle_lines=0))

@@ -452,10 +452,28 @@ def _free_port():
     return p
 
 
+LEAN = {"slots": 1, "ctx": 4096, "spec": False}     # the smallest useful setup when RAM is short
+
+
+def ram_estimate(path, slots=None, ctx=None, spec=True):
+    """Bytes of RAM a llama.cpp model takes once loaded: NPU-packed weights (~1.1x the GGUF: 5 bits per
+    weight vs Q4_K's 4.5) + buffers + the KV cache of every slot + the draft model if one is used."""
+    slots, ctx = slots or SLOTS, ctx or CTX
+    est = Path(path).stat().st_size * 1.1 + 1.5 * 2**30
+    try:
+        est += kv_cache_bytes(path, ctx * slots, slots)
+        d = draft_for(path) if spec else None
+        if d:
+            est += Path(d).stat().st_size * 1.1 + kv_cache_bytes(d, ctx * slots, slots)
+    except Exception:  # noqa: BLE001 - an odd header: weights-only estimate
+        pass
+    return est
+
+
 class LlamaEngine:
     sessions = True
 
-    def __init__(self, path, mmproj="", log=print):
+    def __init__(self, path, mmproj="", log=print, slots=None, ctx=None, spec=True):
         from opennpu.native.npu4.model import BUILD, ensure_shapes
         b = server_bin()
         if b is None:
@@ -465,8 +483,10 @@ class LlamaEngine:
         ensure_shapes(shapes(path), log)
         self.port = _free_port()
         self.url = f"http://127.0.0.1:{self.port}"
+        slots, ctx = slots or SLOTS, ctx or CTX
+        self.slots, self.ctx = slots, ctx
         cmd = [str(b), "-m", path, "--host", "127.0.0.1", "--port", str(self.port), "-t", str(THREADS),
-               "-c", str(CTX * SLOTS), "-np", str(SLOTS), "--jinja", "--no-webui"]
+               "-c", str(ctx * slots), "-np", str(slots), "--jinja", "--no-webui"]
         mp = min_params(path)
         if not mp:
             # no CPU weight repacking: it would take expert banks away from the NPU (gpt-oss-20b
@@ -475,7 +495,7 @@ class LlamaEngine:
             cmd.append("-nr")
         # the draft runs on the NPU too: keeping its layers on the CPU gained 5% on Qwen2.5-14B but
         # lost 23% on Qwen2.5-Coder-32B (4.4 -> 3.4 tok/s)
-        self.draft = draft_for(path)
+        self.draft = draft_for(path) if spec else None
         if self.draft:
             cmd += ["-md", self.draft, "--spec-type", "draft-simple", "--spec-draft-n-max", str(min(SPEC_N, 7))]
             log(f"llama.cpp: speculative decoding with draft {Path(self.draft).name}")
