@@ -1203,6 +1203,8 @@ class H(BaseHTTPRequestHandler):
                 return self._json(200, hub.details(self._q("id", "")))
             if path == "/api/hub/pulls":
                 return self._json(200, {"data": hub.PULLS.list(), "free_disk": hub.free_disk()})
+            if path == "/api/hub/account":
+                return self._json(200, hub.account())
         except hub.HubError as e:
             return self._json(400, {"error": str(e)})
         except Exception as e:  # noqa: BLE001 - offline, unknown repo, rate limit, ...
@@ -1358,6 +1360,14 @@ class H(BaseHTTPRequestHandler):
                 raise BadRequest("enabled must be true or false")
             USAGE.set_enabled(req["enabled"])
             return self._json(200, {"enabled": USAGE.enabled})
+        if path in ("/api/hub/login", "/api/hub/logout"):
+            from opennpu import hub
+            try:
+                return self._json(200, hub.login(req.get("token")) if path == "/api/hub/login" else hub.logout())
+            except hub.HubError as e:
+                raise BadRequest(str(e))
+            except Exception as e:  # noqa: BLE001 - offline
+                return self._json(502, {"error": f"Hugging Face: {_hub_err(e)}"})
         if path in ("/api/hub/pull", "/api/hub/cancel"):
             from opennpu import hub
             if not isinstance(req.get("id"), str):

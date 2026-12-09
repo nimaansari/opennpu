@@ -180,6 +180,10 @@ try { const t = JSON.parse(localStorage.getItem("opennpu.theme")); if (t === "li
         <p class="muted">Search Hugging Face, see how each model runs on the NPU, and download it. Downloads go through this OpenNPU server.</p>
       </header>
       <div class="disc">
+        <section class="hf-account" id="hfAccount" aria-labelledby="hfAccountTitle">
+          <h2 id="hfAccountTitle">Hugging Face account</h2>
+          <div id="hfAccountBody"><div class="skeleton w2"></div></div>
+        </section>
         <div class="disc-bar">
           <div class="search-wrap">
             <span class="ico i-magnifying-glass" aria-hidden="true"></span>

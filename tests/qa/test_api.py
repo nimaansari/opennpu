@@ -622,6 +622,9 @@ def test_hub_details(port):
     assert [g["name"] for g in d["gguf"]] == ["gpt-oss-20b-Q4_K_M.gguf", "gpt-oss-20b-Q8_0.gguf", "gpt-oss-20b-F16.gguf"]
     assert d["download"]["files"] == ["gpt-oss-20b-Q4_K_M.gguf"]                # one GGUF, Q4_K_M by default
     assert d["download"]["bytes"] == 12 * 2**20 and d["free_disk"] > 0 and d["license"] == "apache-2.0"
+    assert d["access"] is None                                                  # not gated
+    st, d = jreq(port, "GET", "/api/hub/model?id=meta-llama/Llama-3.2-1B-Instruct")
+    assert d["gated"] and d["access"] == "login"                                # gated, not logged in here
     st, d = jreq(port, "GET", "/api/hub/model?id=Qwen/Qwen3-0.6B")
     assert d["plan"]["engine"] == "native" and d["architectures"] == ["Qwen3ForCausalLM"]       # full config.json read
     assert "README.md" not in d["download"]["files"] and "model.safetensors" in d["download"]["files"]
@@ -712,3 +715,29 @@ def test_hub_cancel_and_failed_download(port):
     assert jreq(port, "POST", "/api/hub/cancel", {})[0] == 400
     job = (jreq(port, "POST", "/api/hub/pull", {"id": "opennpu-test/Broken-Qwen3-4B"}), _wait_pull(port, "opennpu-test/Broken-Qwen3-4B"))[1]
     assert job["state"] == "failed" and "500 Server Error" in job["error"] and job["model"] is None
+
+
+def test_hub_account_login_logout(port):
+    jreq(port, "POST", "/api/hub/logout")
+    st, d = jreq(port, "GET", "/api/hub/account")
+    assert st == 200 and d == {"logged_in": False, "user": None, "source": None}
+    st, d = jreq(port, "POST", "/api/hub/login", {"token": "not-a-token"})
+    assert st == 400 and "hf_" in _err_text(d)
+    st, d = jreq(port, "POST", "/api/hub/login", {"token": "hf_bad0000000000000000000000"})
+    assert st == 400 and "rejected" in _err_text(d)
+    st, d = jreq(port, "POST", "/api/hub/login", {"token": "hf_good000000000000000000000"})
+    assert st == 200 and d["user"] == "tester" and "hf_good" not in json.dumps(d)      # never echoed
+    st, d = jreq(port, "GET", "/api/hub/account")
+    assert d["logged_in"] and d["user"] == "tester" and d["source"] == "saved"
+    st, d = jreq(port, "GET", "/api/hub/model?id=meta-llama/Llama-3.2-1B-Instruct")
+    assert d["access"] == "denied"                                   # logged in, not approved
+    st, d = jreq(port, "POST", "/api/hub/pull", {"id": "meta-llama/Llama-3.2-1B-Instruct"})
+    assert st == 400 and "no access" in _err_text(d)
+    assert jreq(port, "POST", "/api/hub/logout")[1]["logged_in"] is False
+    assert jreq(port, "GET", "/api/hub/account")[1]["logged_in"] is False
+
+
+def test_hub_login_refused_from_other_websites(port):
+    st, _ = jreq(port, "POST", "/api/hub/login", {"token": "hf_good000000000000000000000"},
+                 headers={"Origin": "https://evil.example"})
+    assert st == 403

@@ -80,7 +80,7 @@ def hint(e):
     m = str(e)
     if getattr(e, "code", None) == 502 or "offline" in m or "reach huggingface" in m:
         return m + ". Discover needs internet access for search and downloads; installed models keep working offline."
-    if "gated" in m and "hf auth login" not in m:
+    if "gated" in m and "hf auth login" not in m and "huggingface.co/" not in m:
         return m + ". Accept the license on huggingface.co, run `hf auth login` in a terminal, then try again."
     if getattr(e, "code", None) == 404 and "Hugging Face" not in m:
         return "This OpenNPU server has no Discover support yet: update OpenNPU."
@@ -150,6 +150,7 @@ class DiscoverPage(Gtk.Box):
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18, margin_start=18, margin_end=18,
                        margin_top=6, margin_bottom=24)
+        body.append(self._account_section())
         self.error_label = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["error"], selectable=True)
         body.append(self.error_label)
         self.pulls_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, visible=False)
@@ -256,7 +257,7 @@ class DiscoverPage(Gtk.Box):
         if p.get("fast"):
             badges.append(badge("Fastest", "fast", p.get("label")))
         if c.get("gated"):
-            badges.append(badge("Gated", "gated", "Accept the license on huggingface.co and run `hf auth login`"))
+            badges.append(badge("Gated", "gated", "Needs a Hugging Face login and the owner's approval"))
         if c.get("installed"):
             badges.append(badge("Installed", "ok"))
         if p.get("fits") is False:
@@ -415,8 +416,7 @@ class DiscoverPage(Gtk.Box):
         page.append(g)
         d["default_gguf"] = default
         if info.get("gated"):
-            page.append(Gtk.Label(label="Gated: accept the license on huggingface.co and run `hf auth login` before downloading.",
-                                  xalign=0, wrap=True, css_classes=["warning"]))
+            page.append(self._access_box(d, info))
         d["error"] = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["error"], selectable=True)
         page.append(d["error"])
         btns = Gtk.Box(spacing=8, halign=Gtk.Align.END)
@@ -428,7 +428,135 @@ class DiscoverPage(Gtk.Box):
         btns.append(d["download"])
         page.append(btns)
         self._update_size(d)
-        d["download"].grab_focus()
+        blocked = info.get("access") in ("denied", "login")
+        d["download"].set_sensitive(not blocked)
+        if blocked:
+            d["download"].set_tooltip_text("Needs access to this gated model first")
+        else:
+            d["download"].grab_focus()
+
+    # ---- Hugging Face account (gated models)
+    def _account_section(self):
+        g = Adw.PreferencesGroup(title="Hugging Face account")
+        self.acct_row = Adw.ActionRow(title="Checking the login", subtitle="")
+        self.acct_row.set_subtitle_lines(3) if hasattr(self.acct_row, "set_subtitle_lines") else None
+        self.acct_logout = Gtk.Button(label="Log out", valign=Gtk.Align.CENTER, visible=False)
+        self.acct_logout.connect("clicked", lambda *_: self._account_call(api.hub_logout))
+        self.acct_row.add_suffix(self.acct_logout)
+        g.add(self.acct_row)
+        self.acct_entry = Adw.PasswordEntryRow(title="Access token (hf_...)", visible=False) \
+            if hasattr(Adw, "PasswordEntryRow") else None
+        if self.acct_entry is None:                       # libadwaita < 1.2
+            self.acct_entry = Adw.EntryRow(title="Access token (hf_...)", visible=False)
+        self.acct_login = Gtk.Button(label="Log in", valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
+        self.acct_login.connect("clicked", lambda *_: self._login())
+        self.acct_entry.connect("entry-activated", lambda *_: self._login())
+        self.acct_entry.add_suffix(self.acct_login)
+        g.add(self.acct_entry)
+        self.acct_get = Adw.ActionRow(title="Get a token", subtitle="huggingface.co/settings/tokens (a Read token is enough)",
+                                      activatable=True, visible=False)
+        self.acct_get.add_suffix(Gtk.Image(icon_name="adw-external-link-symbolic"))
+        self.acct_get.connect("activated", lambda *_: Gtk.UriLauncher.new("https://huggingface.co/settings/tokens")
+                              .launch(self.get_root(), None, None, None))
+        g.add(self.acct_get)
+        self.acct_error = Gtk.Label(xalign=0, wrap=True, visible=False, css_classes=["error"], selectable=True)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(g)
+        box.append(self.acct_error)
+        self.account = None
+        run_bg(api.hub_account, self._show_account, lambda e: self._account_failed("Could not check the login: " + hint(e)))
+        return box
+
+    def _show_account(self, a):
+        self.account = a
+        self.acct_error.set_visible(False)
+        logged = bool(a.get("logged_in") and a.get("user"))
+        if logged:
+            self.acct_row.set_title(f"Logged in as {a['user']}")
+            self.acct_row.set_subtitle("Gated models you have access to can be downloaded."
+                                       + (" Set by the server's HF_TOKEN." if a.get("source") == "env" else ""))
+        else:
+            self.acct_row.set_title("Not logged in")
+            self.acct_row.set_subtitle((a.get("error") + ". " if a.get("error") else "")
+                                       + "Gated models need a Hugging Face login: paste an access token. It is saved on "
+                                         "this computer only, like `hf auth login`.")
+        self.acct_logout.set_visible(logged and a.get("source") != "env")
+        self.acct_entry.set_visible(not logged)
+        self.acct_get.set_visible(not logged)
+        self.acct_login.set_sensitive(True)
+        self.acct_logout.set_sensitive(True)
+        d = self.dialog                                       # an open gated model: re-check its access
+        if d and d.get("info") and d["info"].get("gated") and d.get("recheck"):
+            d["recheck"]()
+
+    def _account_failed(self, msg):
+        self.acct_error.set_text(msg)
+        self.acct_error.set_visible(True)
+        self.acct_login.set_sensitive(True)
+        self.acct_logout.set_sensitive(True)
+
+    def _login(self):
+        t = self.acct_entry.get_text().strip()
+        if not t:
+            return self._account_failed("Paste a Hugging Face access token first")
+        self._account_call(lambda: api.hub_login(t))
+
+    def _account_call(self, fn):
+        self.acct_login.set_sensitive(False)
+        self.acct_logout.set_sensitive(False)
+
+        def ok(a):
+            self.acct_entry.set_text("")
+            self._show_account(a)
+        run_bg(fn, ok, lambda e: self._account_failed(hint(e)))
+
+    ACCESS = {
+        "granted": "Gated model: your Hugging Face account has access.",
+        "login": "Gated model: log in to Hugging Face first (Hugging Face account, at the top of Discover), "
+                 "then request access on the model page.",
+        "denied": "Gated model: your Hugging Face account has no access yet. Request it on the model page "
+                  "(accept the terms; some owners approve by hand), then check again.",
+    }
+
+    def _access_box(self, d, info):
+        """Whether this machine's Hugging Face login may download the gated model, and how to get access."""
+        acc = info.get("access")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.append(Gtk.Label(label=self.ACCESS.get(acc, "Gated model: could not check your access right now. "
+                                                        "Accept its terms on Hugging Face before downloading."),
+                             xalign=0, wrap=True, css_classes=["success" if acc == "granted" else "warning"]))
+        if acc != "granted":
+            row = Gtk.Box(spacing=8)
+            req = Gtk.LinkButton(uri=f"https://huggingface.co/{d['id']}", label="Request access on Hugging Face")
+            again = Gtk.Button(label="Check again", css_classes=["pill"])
+
+            def recheck(_b):
+                again.set_sensitive(False)
+                again.set_label("Checking...")
+
+                def ok(new):
+                    if self.dialog is not d:
+                        return
+                    child = d["page"].get_first_child()
+                    while child:
+                        nxt = child.get_next_sibling()
+                        d["page"].remove(child)
+                        child = nxt
+                    d["info"] = new
+                    self._fill_details(d, self.card(d["id"]) or {"id": d["id"]}, new)
+
+                def fail(e):
+                    again.set_sensitive(True)
+                    again.set_label("Check again")
+                    d["error"].set_text("Could not check access: " + hint(e))
+                    d["error"].set_visible(True)
+                run_bg(lambda: api.hub_model(d["id"]), ok, fail)
+            again.connect("clicked", recheck)
+            d["recheck"] = lambda: recheck(again)
+            row.append(req)
+            row.append(again)
+            box.append(row)
+        return box
 
     def _chosen_gguf(self, d):
         if not d.get("gguf"):

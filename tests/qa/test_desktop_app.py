@@ -435,7 +435,7 @@ def test_discover_gguf_choice_cancel_and_gated(server, home):
     assert r["default"] == "gpt-oss-20b-Q4_K_M.gguf" and r["size0"] == "Download 13 MB"
     assert r["chosen"] == "gpt-oss-20b-Q8_0.gguf" and r["size1"] == "Download 17 MB"
     assert r["slow_state"] == "downloading" and r["after_cancel"] == "cancelled" and r["pull_row_gone"]
-    assert any("Gated: accept the license" in t for t in r["gated_note"])
+    assert any("log in to Hugging Face first" in t for t in r["gated_note"])
     assert "hf auth login" in r["gated_error"] and r["still_open"]
 
 

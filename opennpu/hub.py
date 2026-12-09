@@ -169,6 +169,7 @@ def details(repo):
     return {"id": repo, "task": m.pipeline_tag, "params": params, "model_type": cfg.get("model_type"),
             "architectures": cfg.get("architectures"), "gated": bool(getattr(m, "gated", False)),
             "license": (getattr(m, "card_data", None) or {}).get("license") if getattr(m, "card_data", None) else None,
+            "access": access(repo, bool(getattr(m, "gated", False))),
             "files": files, "gguf": [{"name": f["name"], "size": f["size"]} for f in ggufs], "plan": p,
             "download": {"files": sel, "bytes": sum(f["size"] for f in files if f["name"] in sel)},
             "free_disk": free_disk(), "installed": installed(repo)}
@@ -417,20 +418,99 @@ def download_error(stderr, repo, rc):
     return (errs or lines or [f"download exited with code {rc}"])[-1][:300]
 
 
-def _check_access(repo, tok):
-    """A gated repo the logged-in account has not been granted: say so before downloading."""
+# ---------------------------------------------------------------- Hugging Face account
+# The same login the `hf` CLI uses (HF_HOME/token), so `hf auth login` and the apps agree. The token
+# never leaves this machine except to huggingface.co, and the API never returns it.
+_TOKEN_RE = re.compile(r"^hf_[A-Za-z0-9]{20,}$")
+
+
+def _whoami(token):
+    from huggingface_hub import HfApi
+    return HfApi().whoami(token=token)
+
+
+def _save_token(token):
+    from huggingface_hub import login as hf_login
+    hf_login(token=token, add_to_git_credential=False, skip_if_logged_in=False)
+
+
+def _delete_token():
+    from huggingface_hub import logout as hf_logout
+    hf_logout()
+
+
+def account():
+    """{logged_in, user, source}: source "env" (HF_TOKEN, can't be changed from the app), "saved",
+    or None. user is None when the saved token no longer works (or huggingface.co is unreachable;
+    then "error" says so)."""
+    env = bool(os.environ.get("HF_TOKEN"))
+    tok = os.environ.get("HF_TOKEN") or _hf_token()
+    if not tok:
+        return {"logged_in": False, "user": None, "source": None}
+    out = {"logged_in": True, "user": None, "source": "env" if env else "saved"}
+    try:
+        out["user"] = _whoami(tok).get("name")
+    except Exception as e:  # noqa: BLE001
+        out["error"] = ("the saved login no longer works: log in again" if "401" in str(e) or "nauthorized" in str(e)
+                        else "could not reach huggingface.co to check the login")
+    return out
+
+
+def login(token):
+    """Check a user access token with huggingface.co, then save it for the apps and the `hf` CLI."""
+    token = (token or "").strip() if isinstance(token, str) else ""
+    if os.environ.get("HF_TOKEN"):
+        raise HubError("this server uses the HF_TOKEN environment variable; change it there")
+    if not _TOKEN_RE.match(token):
+        raise HubError("that is not a Hugging Face access token (they start with hf_); "
+                       "create one at https://huggingface.co/settings/tokens")
+    try:
+        user = _whoami(token).get("name")
+    except Exception as e:  # noqa: BLE001
+        if "401" in str(e) or "nauthorized" in str(e) or "nvalid" in str(e):
+            raise HubError("Hugging Face rejected this token: check it, or create a new one at "
+                           "https://huggingface.co/settings/tokens") from None
+        raise
+    _save_token(token)
+    return {"logged_in": True, "user": user, "source": "saved"}
+
+
+def logout():
+    if os.environ.get("HF_TOKEN"):
+        raise HubError("this server uses the HF_TOKEN environment variable; remove it there")
+    if _hf_token():
+        _delete_token()
+    return {"logged_in": False, "user": None, "source": None}
+
+
+def access(repo, gated):
+    """Can this machine's Hugging Face login download `repo`? None (not gated), "granted", "login"
+    (gated, no login), "denied" (logged in, access not granted or still pending) or "unknown"
+    (offline / API error: the download itself will tell)."""
+    if not gated:
+        return None
+    tok = os.environ.get("HF_TOKEN") or _hf_token()
+    if not tok:
+        return "login"
     try:
         from huggingface_hub import HfApi
         from huggingface_hub.errors import GatedRepoError
     except ImportError:
-        return
+        return "unknown"
     try:
         HfApi().auth_check(repo, token=tok)
+        return "granted"
     except GatedRepoError:
+        return "denied"
+    except Exception:  # noqa: BLE001 - offline or an API hiccup
+        return "unknown"
+
+
+def _check_access(repo, tok):
+    """A gated repo the logged-in account has not been granted: say so before downloading."""
+    if access(repo, True) == "denied":
         raise HubError(f"no access to {repo}: it is gated. Open https://huggingface.co/{repo}, accept its "
-                       "terms (or wait for the owner to approve you), then download again") from None
-    except Exception:  # noqa: BLE001 - offline or an API hiccup: let the download itself try
-        pass
+                       "terms (or wait for the owner to approve you), then download again")
 
 
 def _hf_token():

@@ -621,10 +621,14 @@ test("discover: offline, gated and unknown-model errors are shown inline with wh
   await expect(page.locator("#hubError")).toBeHidden();
   const r = row(page, "meta-llama/Llama-3.2-1B-Instruct");
   await r.locator("[data-hub-details]").click();
-  await expect(r.locator(".hub-detail")).toContainText("Gated: accept the license on huggingface.co");
+  // gated, and this machine is not logged in (fake hub): say how to get access, no download yet
+  await expect(r.locator(".hub-access")).toContainText("log in to Hugging Face first");
+  await expect(r.locator(".hub-access a")).toHaveAttribute("href", "https://huggingface.co/meta-llama/Llama-3.2-1B-Instruct");
   await expect(r.locator(".hub-kv")).toContainText("llama3.2");
-  await r.locator("[data-hub-pull]").click();
-  await expect(r.locator(".hub-detail .gen-error")).toContainText("hf auth login");
+  await expect(r.locator("[data-hub-pull]")).toBeDisabled();
+  await r.locator("[data-hub-recheck]").click();                       // re-reads the details, still no access
+  await expect(r.locator("[data-hub-recheck]")).toHaveText("Check again");
+  await expect(r.locator("[data-hub-pull]")).toBeDisabled();
   await r.locator("[data-hub-close]").click();
   await expect(r.locator(".hub-detail")).toBeHidden();
 });
@@ -676,4 +680,27 @@ test("mobile: discover fits a phone, details and progress included", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   expect(await page.evaluate(() => [...document.querySelectorAll(".hub-row")].every((r) => r.scrollWidth <= r.clientWidth + 1))).toBe(true);
   await resetHub(page, "opennpu-test/Slow-Qwen3-1.7B");
+});
+
+test("discover: log in to Hugging Face, gated models then say to request access, log out", async ({ page }) => {
+  await page.request.post("/api/hub/logout");
+  await discover(page, "llama", "chat");
+  const acc = page.locator("#hfAccount");
+  await expect(acc).toContainText("Some models are gated");
+  await expect(acc.locator("a", { hasText: "Get a token" })).toHaveAttribute("href", "https://huggingface.co/settings/tokens");
+  const r = row(page, "meta-llama/Llama-3.2-1B-Instruct");
+  await r.locator("[data-hub-details]").click();
+  await r.locator("[data-hub-goto-login]").click();                    // the gated model points to the account section
+  await expect(page.locator("#hfToken")).toBeFocused();
+  await page.fill("#hfToken", "hf_bad0000000000000000000000");
+  await page.press("#hfToken", "Enter");
+  await expect(acc.locator(".gen-error")).toContainText("rejected this token");
+  await page.fill("#hfToken", "hf_good000000000000000000000");
+  await page.press("#hfToken", "Enter");
+  await expect(acc).toContainText("Logged in as tester");
+  await expect(r.locator(".hub-access")).toContainText("no access yet");   // re-checked after login
+  await expect(r.locator("[data-hub-pull]")).toBeDisabled();
+  await page.click("#hfLogout");
+  await expect(acc).toContainText("Some models are gated");
+  await expect(r.locator(".hub-access")).toContainText("log in to Hugging Face first");
 });

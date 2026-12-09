@@ -59,10 +59,50 @@ function hubErrText(e) {
   const m = e.message || String(e);
   if (e.status === 502 || /offline|reach huggingface/i.test(m))
     return m + ". Discover needs internet access for search and downloads; installed models keep working offline.";
-  if (/gated/i.test(m) && !/hf auth login/.test(m))
+  if (/gated/i.test(m) && !/hf auth login|huggingface\.co\//.test(m))
     return m + ". Accept the license on huggingface.co, run `hf auth login` in a terminal, then try again.";
   if (e.name === "TypeError") return "Can't reach the OpenNPU server. Start it with `npu start`; this page reconnects by itself.";
   return m;
+}
+
+// ---------------------------------------------------------------- Hugging Face account (gated models)
+const TOKENS_URL = "https://huggingface.co/settings/tokens";
+function renderAccount() {
+  const box = $("#hfAccountBody"), a = H.account;
+  if (!box) return;
+  const err = H.accountError ? `<div class="gen-error" role="alert">${esc(H.accountError)}</div>` : "";
+  if (!a) { box.innerHTML = err || '<div class="skeleton w2"></div>'; return; }
+  if (a.logged_in && a.user) {
+    box.innerHTML = `<p class="hf-who"><span class="ico i-check-circle" aria-hidden="true"></span><span>Logged in as <strong>${esc(a.user)}</strong>.
+      Gated models you have access to can be downloaded.</span></p>${err}
+      ${a.source === "env" ? '<p class="muted small">Set by the HF_TOKEN environment variable of the server.</p>'
+        : `<div class="hf-actions"><button class="btn" id="hfLogout"${H.accountBusy ? " disabled" : ""}>Log out</button></div>`}`;
+  } else {
+    const stale = a.logged_in && a.error ? `<p class="warn-text small">${esc(a.error)}</p>` : "";
+    box.innerHTML = `${stale}<p class="muted">Some models are gated: their owner asks you to accept terms first. Log in with a
+      Hugging Face access token (a "Read" token is enough) to download them. It is saved on this computer only, like <code>hf auth login</code>.</p>
+      <form class="hf-login" id="hfLoginForm" autocomplete="off">
+        <label class="sr" for="hfToken">Hugging Face access token</label>
+        <input id="hfToken" type="password" placeholder="hf_..." spellcheck="false" autocomplete="off"${H.accountBusy ? " disabled" : ""}>
+        <button class="btn primary" type="submit"${H.accountBusy ? " disabled" : ""}>${H.accountBusy ? "Checking..." : "Log in"}</button>
+        <a class="btn" href="${TOKENS_URL}" target="_blank" rel="noopener noreferrer">Get a token</a>
+      </form>${err}`;
+  }
+}
+async function loadAccount() {
+  try { H.account = await hubFetch("/api/hub/account"); H.accountError = ""; }
+  catch (e) { H.accountError = "Could not check the Hugging Face login: " + hubErrText(e); }
+  renderAccount();
+}
+async function accountAction(path, body) {
+  H.accountBusy = true; H.accountError = ""; renderAccount();
+  try {
+    H.account = await hubFetch(path, { method: "POST", headers: HDR, body: JSON.stringify(body || {}) });
+    toast(H.account.logged_in ? `Logged in to Hugging Face as ${H.account.user}` : "Logged out of Hugging Face");
+    if (H.open && H.open.info && H.open.info.gated) recheckAccess(H.open.id);   // the open gated model: re-check its access
+  } catch (e) { H.accountError = hubErrText(e); }
+  H.accountBusy = false; renderAccount();
+  (path.endsWith("login") && H.account && H.account.logged_in ? $("#hfLogout") : $("#hfToken"))?.focus();
 }
 
 // ---------------------------------------------------------------- the model id to chat with
@@ -181,6 +221,29 @@ function actHtml(c) {
   return `<div class="hub-state">${note}<button class="btn" data-hub-details="${esc(c.id)}" aria-expanded="${open}" aria-controls="${rowId(c.id)}-detail"
     aria-label="Download ${esc(c.id)}"><span class="ico i-download-simple"></span>Download</button></div>`;
 }
+// gated models: whether this machine's Hugging Face login may download it, and how to get access
+function accessHtml(id, access, checking) {
+  const url = "https://huggingface.co/" + id.split("/").map(encodeURIComponent).join("/");
+  const link = `<a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Request access on Hugging Face</a>`;
+  const again = `<button class="btn" data-hub-recheck="${esc(id)}"${checking ? " disabled" : ""}>${checking ? "Checking..." : "Check again"}</button>`;
+  const box = (cls, text, actions) => `<div class="hub-access ${cls}" role="status"><p><span class="ico i-lock-simple" aria-hidden="true"></span>${text}</p>${actions ? `<div class="hub-access-actions">${actions}</div>` : ""}</div>`;
+  if (access === "granted") return box("ok", "Gated model: your Hugging Face account has access.", "");
+  if (access === "login") return box("warn", "Gated model: log in to Hugging Face first, then request access on the model page.",
+    `<button class="btn primary" data-hub-goto-login>Log in to Hugging Face</button>` + link + again);
+  if (access === "denied") return box("warn", "Gated model: your Hugging Face account has no access yet. Request it on the model page (accept the terms; some owners approve by hand), then check again.", link + again);
+  return box("warn", "Gated model: could not check your access right now. You need to accept its terms on Hugging Face before downloading.", link + again);
+}
+async function recheckAccess(id) {
+  if (!H.open || H.open.id !== id) return;
+  H.open.checking = true; paintRow(cardFor(id));
+  try {
+    const info = await hubFetch("/api/hub/model?id=" + encodeURIComponent(id));
+    if (H.open && H.open.id === id) { H.open.info = info; H.open.pullError = ""; }
+  } catch (e) {
+    if (H.open && H.open.id === id) H.open.pullError = "Could not check access: " + hubErrText(e);
+  }
+  if (H.open && H.open.id === id) { H.open.checking = false; paintRow(cardFor(id)); $(`#${rowId(id)} [data-hub-recheck], #${rowId(id)} [data-hub-pull]`)?.focus(); }
+}
 function detailHtml(c) {
   const o = H.open;
   if (o.error) return `<div class="gen-error" role="alert">${esc(o.error)}</div><div class="hub-detail-actions"><button class="btn" data-hub-close>Close</button></div>`;
@@ -201,11 +264,12 @@ function detailHtml(c) {
   const picker = (d.gguf || []).length ? `<label class="gen-label" for="${rowId(c.id)}-gguf">GGUF variant</label>
     <div class="select-wrap"><select id="${rowId(c.id)}-gguf" data-hub-gguf>${d.gguf.filter((g) => !/mmproj/i.test(g.name)).map((g) =>
       `<option value="${esc(g.name)}"${g.name === (o.gguf || defGguf) ? " selected" : ""}>${esc(g.name)} (${fmtBytes(g.size)})</option>`).join("")}</select><span class="ico i-caret-down"></span></div>` : "";
-  const gated = d.gated ? '<p class="hub-note"><span class="ico i-lock-simple" aria-hidden="true"></span>Gated: accept the license on huggingface.co and run <code>hf auth login</code> before downloading.</p>' : "";
+  const gated = d.gated ? accessHtml(c.id, d.access, o.checking) : "";
+  const blocked = d.access === "denied" || d.access === "login";
   return `<dl class="kv hub-kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>${picker}${gated}
     ${o.pullError ? `<div class="gen-error" role="alert">${esc(o.pullError)}</div>` : ""}
     <div class="hub-detail-actions"><button class="btn" data-hub-close>Close</button>
-      <button class="btn primary" data-hub-pull="${esc(c.id)}"${o.busy ? " disabled" : ""}><span class="ico i-download-simple"></span>Download ${fmtBytes(bytes)}</button></div>`;
+      <button class="btn primary" data-hub-pull="${esc(c.id)}"${o.busy || blocked ? " disabled" : ""}${blocked ? ' title="Needs access to this gated model first"' : ""}><span class="ico i-download-simple"></span>Download ${fmtBytes(bytes)}</button></div>`;
 }
 function paintRow(c) {
   const el = document.getElementById(rowId(c.id));
@@ -369,6 +433,9 @@ function hubClick(e) {
   if (d.hubDetails) openDetails(d.hubDetails);
   else if (d.hubClose !== undefined) { const o = H.open; H.open = null; if (o) { paintRow(cardFor(o.id)); $(`#${rowId(o.id)} [data-hub-details]`)?.focus(); } }
   else if (d.hubPull) startPull(d.hubPull);
+  else if (d.hubRecheck) recheckAccess(d.hubRecheck);
+  else if (d.hubGotoLogin !== undefined) { $("#hfAccount").scrollIntoView({ behavior: "smooth", block: "start" }); setTimeout(() => $("#hfToken")?.focus(), 300); }
+  else if (b.id === "hfLogout") accountAction("/api/hub/logout");
   else if (d.hubRetry) startPull(d.hubRetry);
   else if (d.hubCancel) cancelPull(d.hubCancel);
   else if (d.hubDismiss) cancelPull(d.hubDismiss);
@@ -398,6 +465,14 @@ function hubBoot() {
   $("#view-discover").addEventListener("change", (e) => {
     if (e.target.matches("[data-hub-gguf]") && H.open) { H.open.gguf = e.target.value; paintRow(cardFor(H.open.id)); $(`#${rowId(H.open.id)} [data-hub-gguf]`)?.focus(); }
   });
+  $("#view-discover").addEventListener("submit", (e) => {
+    if (e.target.id !== "hfLoginForm") return;
+    e.preventDefault();
+    const t = $("#hfToken").value.trim();
+    if (!t) { H.accountError = "Paste a Hugging Face access token first"; renderAccount(); $("#hfToken")?.focus(); return; }
+    accountAction("/api/hub/login", { token: t });
+  });
+  loadAccount();
   pollPulls();                                   // a download started before this page loaded keeps showing
 }
 hubBoot();                                       // app.js boot() (DOMContentLoaded) shows the saved view after this

@@ -142,3 +142,29 @@ def test_download_error_messages():
     assert hub.download_error("ValueError: odd\n" + hint, "a/b", 1) == "ValueError: odd"
     assert hub.download_error("", "a/b", 3) == "download exited with code 3"
     assert "\x1b" not in hub.download_error("\x1b[31mRuntimeError: x\x1b[0m", "a/b", 1)
+
+
+def test_hub_access_states(monkeypatch):
+    from huggingface_hub import HfApi
+    from huggingface_hub.errors import GatedRepoError
+    from opennpu import hub
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    assert hub.access("a/b", False) is None
+    monkeypatch.setattr(hub, "_hf_token", lambda: None)
+    assert hub.access("a/b", True) == "login"
+    monkeypatch.setattr(hub, "_hf_token", lambda: "tok")
+    monkeypatch.setattr(HfApi, "auth_check", lambda self, repo, token=None: None)
+    assert hub.access("a/b", True) == "granted"
+
+    def denied(self, repo, token=None):
+        raise GatedRepoError("403 restricted", response=type("R", (), {"headers": {}, "status_code": 403, "request": None})())
+    monkeypatch.setattr(HfApi, "auth_check", denied)
+    assert hub.access("a/b", True) == "denied"
+    import pytest
+    with pytest.raises(hub.HubError, match="huggingface.co/a/b"):
+        hub._check_access("a/b", "tok")
+
+    def offline(self, repo, token=None):
+        raise ConnectionError("Max retries exceeded")
+    monkeypatch.setattr(HfApi, "auth_check", offline)
+    assert hub.access("a/b", True) == "unknown"

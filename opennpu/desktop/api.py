@@ -247,6 +247,18 @@ def hub_pull(rid, gguf=None, files=None):
     return post("/api/hub/pull", body, timeout=120)
 
 
+def hub_account():
+    return get("/api/hub/account", timeout=30)
+
+
+def hub_login(token):
+    return post("/api/hub/login", {"token": token}, timeout=60)
+
+
+def hub_logout():
+    return post("/api/hub/logout", {}, timeout=30)
+
+
 def hub_pulls():
     return get("/api/hub/pulls", timeout=10)
 

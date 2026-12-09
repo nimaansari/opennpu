@@ -414,6 +414,21 @@ a.btn { text-decoration: none; color: var(--text); }
 .hub-kv dd { font-family: var(--font); font-size: .86rem; }
 .hub-note { font-size: .8rem; color: var(--text-2); margin: 0; display: flex; gap: .35rem; align-items: center; flex-wrap: wrap; }
 .hub-note .ico { width: 14px; height: 14px; color: var(--warn); }
+.hf-account { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); padding: .8rem 1rem; margin-bottom: 1rem; }
+.hf-account h2 { font-size: .95rem; margin: 0 0 .4rem; }
+.hf-account p { margin: .2rem 0; font-size: .88rem; }
+.hf-who { display: flex; gap: .4rem; align-items: baseline; flex-wrap: wrap; }
+.hf-who .ico { width: 14px; height: 14px; color: var(--accent); flex: none; }
+.hf-login, .hf-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; align-items: center; }
+.hf-login input { flex: 1 1 16rem; min-width: 0; border: 1px solid var(--field); background: var(--surface); border-radius: var(--r); padding: .45rem .6rem; }
+.hf-login a.btn { text-decoration: none; }
+.hub-access { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: var(--r); padding: .6rem .8rem; margin: .6rem 0; font-size: .85rem; }
+.hub-access.ok { border-left-color: var(--accent); }
+.hub-access p { margin: 0; display: flex; gap: .4rem; align-items: baseline; }
+.hub-access .ico { width: 14px; height: 14px; flex: none; color: var(--warn); }
+.hub-access.ok .ico { color: var(--accent); }
+.hub-access-actions { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .5rem; }
+.hub-access-actions a.btn { text-decoration: none; }
 .hub-note code { font-family: var(--mono); background: var(--surface-2); padding: .05rem .3rem; border-radius: 5px; }
 .hub-detail-actions { display: flex; justify-content: flex-end; gap: .5rem; flex-wrap: wrap; }
 .hub-empty { margin: .5rem 0; }

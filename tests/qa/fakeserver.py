@@ -364,7 +364,19 @@ def _install_hub_fakes():
     hub.HF_CACHE = Path(_TMP, "hf-cache")
     hub._api = FakeHub
     hub.subprocess = _FakeSubprocess
-    hub._hf_token = lambda: None                 # gated stays gated, whatever this machine is logged in as
+    # a fake Hugging Face login, never this machine's: hf_good... logs in as "tester", gated repos
+    # stay denied for it; any other well-formed token is rejected (401)
+    _FAKE_LOGIN = {"token": None}
+    hub._hf_token = lambda: _FAKE_LOGIN["token"]
+
+    def _fake_whoami(token):
+        if not token.startswith("hf_good"):
+            raise PermissionError("401 Client Error: Unauthorized (invalid token)")
+        return {"name": "tester"}
+    hub._whoami = _fake_whoami
+    hub._save_token = lambda token: _FAKE_LOGIN.__setitem__("token", token)
+    hub._delete_token = lambda: _FAKE_LOGIN.__setitem__("token", None)
+    hub.access = lambda repo, gated: None if not gated else ("denied" if _FAKE_LOGIN["token"] else "login")
     hub._native_check = lambda cfg: {}           # the geometry table needs the NPU toolchain: trust the family
     huggingface_hub.hf_hub_download = _fake_hf_hub_download
 
