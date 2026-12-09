@@ -990,8 +990,11 @@ class Manager:
             return key, self.pool[key]["engine"]
         self._make_room(est_bytes, kind)
         if mem_available() - est_bytes < RAM_RESERVE / 2:
-            raise MemoryError(f"{key} needs about {est_bytes / 2**30:.1f} GiB; only "
-                              f"{mem_available() / 2**30:.1f} GiB of RAM is available")
+            raise MemoryError(f"{key} needs about {est_bytes / 2**30:.1f} GiB of RAM; only "
+                              f"{mem_available() / 2**30:.1f} GiB is free. The NPU has no memory of its own: "
+                              "a model's weights stay in RAM and the NPU reads them from there. Close other "
+                              "apps (browsers, VMs, Docker) or pick a smaller version of the model (e.g. a "
+                              "3-bit GGUF)")
         self.loading = key
         t0 = time.time()
         log(f"loading {key} ({est_bytes / 2**30:.1f} GiB est.) ...")
